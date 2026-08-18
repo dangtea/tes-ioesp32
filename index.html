@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32 SmartHome Control</title>
+
+    <style>
+        body {
+            font-family: Arial, Helvetica, sans-serif;
+            margin: 20px;
+            text-align: center;
+            transition: background 0.3s, color 0.3s;
+        }
+
+        body.light {
+            background: #f9f9f9;
+            color: #111;
+        }
+
+        body.dark {
+            background: #121212;
+            color: #eee;
+        }
+
+        .topinfo {
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        .controls {
+            margin: 12px 0;
+        }
+
+        .btn {
+            padding: 8px 14px;
+            margin: 6px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background-color 0.3s, transform 0.1s;
+        }
+
+        .btn:active {
+            transform: scale(0.95);
+        }
+
+        .btnReset {
+            background: #d9534f;
+            color: #fff;
+        }
+
+        .btnAllOn {
+            background: #007bff;
+            color: #fff;
+        }
+
+        .btnToggleMode {
+            background: #4caf50;
+            color: #fff;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 12px;
+            max-width: 900px;
+            margin: 12px auto;
+        }
+
+        .card {
+            background: #fff;
+            padding: 12px;
+            border-radius: 12px;
+            box-shadow: 0 3px 8px rgba(0,0,0,0.12);
+            transition: background 0.4s, color 0.3s;
+        }
+
+        body.dark .card {
+            background: #1e1e1e;
+        }
+
+        .card.on {
+            background: #d4f8d4;
+        }
+
+        body.dark .card.on {
+            background: #1e4025;
+        }
+
+        .lamp {
+            font-size: 48px;
+            cursor: default;
+            transition: all 0.5s ease;
+            display: block;
+            margin: 6px auto;
+        }
+
+        .lamp.off {
+            color: #ccc;
+        }
+
+        .lamp.on {
+            color: #ffeb3b;
+            text-shadow: 0 0 8px #ff0, 0 0 20px #ff9800;
+        }
+
+        .status {
+            margin-top: 8px;
+            font-weight: bold;
+        }
+
+        .status.on {
+            color: green;
+        }
+
+        .status.off {
+            color: #777;
+        }
+
+        body.dark .status.off {
+            color: #999;
+        }
+
+        .name {
+            font-size: 13px;
+            color: inherit;
+            margin-top: 6px;
+        }
+
+        .editName {
+            font-size: 12px;
+            color: #007bff;
+            cursor: pointer;
+            text-decoration: underline;
+            margin-left: 6px;
+        }
+
+        .notification {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 15px;
+            border-radius: 8px;
+            color: white;
+            font-weight: bold;
+            opacity: 0;
+            transition: opacity 0.3s;
+            z-index: 1000;
+        }
+
+        .notification.success {
+            background-color: #4CAF50;
+        }
+
+        .notification.error {
+            background-color: #f44336;
+        }
+
+        .notification.warning {
+            background-color: #ff9800;
+        }
+
+        .notification.show {
+            opacity: 1;
+        }
+
+        .button-group {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            margin-top: 10px;
+        }
+
+        .btn-on {
+            background-color: #28a745;
+            color: white;
+        }
+
+        .btn-off {
+            background-color: #6c757d;
+            color: white;
+        }
+
+        .btn-on.btn-failed,
+        .btn-off.btn-failed {
+            background-color: #dc3545;
+        }
+
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+
+<body class="dark">
+
+    <div class="topinfo">
+        IP: <b>ThingSpeak Cloud</b>
+        &nbsp;|&nbsp;
+        mode: <b>Cloud</b>
+        &nbsp;|&nbsp;
+        Channel: <b>SmartHome</b>
+    </div>
+
+    <div class="controls">
+        <button class="btn btnReset" onclick="resetPins()">Reset All</button>
+        <button class="btn btnAllOn" onclick="turnAllPinsOn()">All On</button>
+        <button class="btn btnToggleMode" id="modeToggle">
+            Toggle Light
+        </button>
+    </div>
+
+    <div class="grid" id="pins"></div>
+
+    <div id="notification" class="notification"></div>
+
+<script>
+
+/* =========================================================
+   THINGSPEAK
+   ========================================================= */
+
+const channelID = '3078662';
+
+const readAPIKey = '362TSVEOMDMY1NO9';
+const writeAPIKey = '1D6W9J6160M6STY3';
+
+
+/* =========================================================
+   GPIO
+   ========================================================= */
+
+const controlPins = [
+    4, 5, 12, 13, 14, 15, 16, 17,
+    18, 19, 21, 22, 23, 25, 26, 27,
+    32, 33
+];
+
+
+/* =========================================================
+   STATE
+   ========================================================= */
+
+let pinState = {};
+let confirmedPinState = {};
+let pinNames = {};
+
+let isUploading = false;
+let hasFailed = false;
+let globalRetryTimer = null;
+
+
+/* =========================================================
+   INITIAL STATE
+   ========================================================= */
+
+controlPins.forEach(pin => {
+
+    pinState[pin] = false;
+    confirmedPinState[pin] = false;
+    pinNames[pin] = "GPIO " + pin;
+
+});
+
+
+/* =========================================================
+   BITMASK
+   =========================================================
+
+   Bit 0  = GPIO 4
+   Bit 1  = GPIO 5
+   Bit 2  = GPIO 12
+   ...
+   Bit 17 = GPIO 33
+
+   Field 1 = bit 0-7
+   Field 2 = bit 8-15
+   Field 3 = bit 16-17
+*/
+
+
+function createBitMasks() {
+
+    let mask1 = 0;
+    let mask2 = 0;
+    let mask3 = 0;
+
+    for (let index = 0; index < controlPins.length; index++) {
+
+        const pin = controlPins[index];
+
+        if (!pinState[pin]) {
+            continue;
+        }
+
+        if (index < 8) {
+
+            mask1 |= (1 << index);
+
+        }
+        else if (index < 16) {
+
+            mask2 |= (1 << (index - 8));
+
+        }
+        else {
+
+            mask3 |= (1 << (index - 16));
+
+        }
+    }
+
+    return {
+        field1: mask1,
+        field2: mask2,
+        field3: mask3
+    };
+}
+
+
+/* =========================================================
+   APPLY UI
+   ========================================================= */
+
+function applyStyle(pin, state) {
+
+    const lamp = document.getElementById('lamp' + pin);
+    const status = document.getElementById('s' + pin);
+    const card = document.getElementById('card' + pin);
+
+    if (state) {
+
+        lamp.className = 'lamp on';
+
+        status.innerText = 'ON';
+        status.className = 'status on';
+
+        card.classList.add('on');
+
+    }
+    else {
+
+        lamp.className = 'lamp off';
+
+        status.innerText = 'OFF';
+        status.className = 'status off';
+
+        card.classList.remove('on');
+
+    }
+}
+
+
+/* =========================================================
+   BUTTON UI
+   ========================================================= */
+
+function updateAllButtonUI() {
+
+    controlPins.forEach(pin => {
+
+        const btnOn =
+            document.getElementById(`btn_on_${pin}`);
+
+        const btnOff =
+            document.getElementById(`btn_off_${pin}`);
+
+        btnOn.classList.remove('btn-failed');
+        btnOff.classList.remove('btn-failed');
+
+        btnOn.disabled = isUploading;
+        btnOff.disabled = isUploading;
+
+        if (!isUploading && hasFailed) {
+
+            if (pinState[pin]) {
+
+                btnOn.classList.add('btn-failed');
+
+            }
+            else {
+
+                btnOff.classList.add('btn-failed');
+
+            }
+        }
+
+    });
+}
+
+
+/* =========================================================
+   NOTIFICATION
+   ========================================================= */
+
+function showNotification(message, type = 'success') {
+
+    const notification =
+        document.getElementById('notification');
+
+    notification.textContent = message;
+
+    notification.className =
+        'notification ' + type + ' show';
+
+    setTimeout(() => {
+
+        notification.className = 'notification';
+
+    }, 4000);
+}
+
+
+/* =========================================================
+   GENERATE CARDS
+   ========================================================= */
+
+function generatePinCards() {
+
+    const pinsContainer =
+        document.getElementById('pins');
+
+    pinsContainer.innerHTML = '';
+
+    controlPins.forEach(pin => {
+
+        const card =
+            document.createElement('div');
+
+        card.className = 'card';
+        card.id = 'card' + pin;
+
+        card.innerHTML = `
+
+            <div id="lamp${pin}"
+                 class="lamp off">💡</div>
+
+            <div>
+                <strong>${pin}</strong>
+            </div>
+
+            <div class="name">
+
+                <span id="name${pin}">
+                    ${pinNames[pin]}
+                </span>
+
+                <span class="editName"
+                      onclick="editName(${pin})">
+                    edit
+                </span>
+
+            </div>
+
+            <div id="s${pin}"
+                 class="status off">
+                OFF
+            </div>
+
+            <div class="button-group">
+
+                <button
+                    id="btn_on_${pin}"
+                    class="btn btn-on"
+                    onclick="setPinOn(${pin})">
+                    ON
+                </button>
+
+                <button
+                    id="btn_off_${pin}"
+                    class="btn btn-off"
+                    onclick="setPinOff(${pin})">
+                    OFF
+                </button>
+
+            </div>
+        `;
+
+        pinsContainer.appendChild(card);
+
+    });
+}
+
+
+/* =========================================================
+   PIN CONTROL
+   ========================================================= */
+
+function setPinOn(pin) {
+
+    pinState[pin] = true;
+
+    applyStyle(pin, true);
+
+    syncWithServer();
+}
+
+
+function setPinOff(pin) {
+
+    pinState[pin] = false;
+
+    applyStyle(pin, false);
+
+    syncWithServer();
+}
+
+
+function turnAllPinsOn() {
+
+    controlPins.forEach(pin => {
+
+        pinState[pin] = true;
+
+        applyStyle(pin, true);
+
+    });
+
+    syncWithServer();
+}
+
+
+function resetPins() {
+
+    controlPins.forEach(pin => {
+
+        pinState[pin] = false;
+
+        applyStyle(pin, false);
+
+    });
+
+    syncWithServer();
+}
+
+
+/* =========================================================
+   SEND BITMASK TO THINGSPEAK
+   ========================================================= */
+
+function syncWithServer() {
+
+    if (globalRetryTimer) {
+
+        clearTimeout(globalRetryTimer);
+
+        globalRetryTimer = null;
+
+    }
+
+    isUploading = true;
+    hasFailed = false;
+
+    updateAllButtonUI();
+
+
+    const masks = createBitMasks();
+
+
+    const url =
+        `https://api.thingspeak.com/update` +
+        `?api_key=${writeAPIKey}` +
+        `&field1=${masks.field1}` +
+        `&field2=${masks.field2}` +
+        `&field3=${masks.field3}`;
+
+
+    console.log("Bitmask:", masks);
+    console.log("ThingSpeak URL:", url);
+
+
+    fetch(url)
+
+        .then(response => response.text())
+
+        .then(data => {
+
+            console.log(
+                "ThingSpeak response:",
+                data
+            );
+
+            if (data === '0') {
+
+                throw new Error(
+                    "ThingSpeak update failed"
+                );
+
+            }
+
+            showNotification(
+                'Bitmask terkirim, menunggu ESP32...',
+                'success'
+            );
+
+        })
+
+        .catch(error => {
+
+            console.error(
+                'Error writing ThingSpeak:',
+                error
+            );
+
+            hasFailed = true;
+
+            isUploading = false;
+
+            updateAllButtonUI();
+
+            showNotification(
+                'Gagal mengirim. Mencoba lagi...',
+                'error'
+            );
+
+            globalRetryTimer =
+                setTimeout(
+                    () => syncWithServer(),
+                    5000
+                );
+
+        });
+
+}
+
+
+/* =========================================================
+   READ THINGSPEAK
+   ========================================================= */
+
+function readFromThingSpeak() {
+
+    const url =
+        `https://api.thingspeak.com/channels/` +
+        `${channelID}/feeds.json` +
+        `?api_key=${readAPIKey}&results=1`;
+
+
+    fetch(url)
+
+        .then(response => {
+
+            if (!response.ok) {
+
+                throw new Error(
+                    'Network response was not ok'
+                );
+
+            }
+
+            return response.json();
+
+        })
+
+        .then(data => {
+
+            if (
+                !data.feeds ||
+                data.feeds.length === 0
+            ) {
+                return;
+            }
+
+
+            const feed = data.feeds[0];
+
+
+            /* ===============================
+               BACA BITMASK
+               =============================== */
+
+            const mask1 =
+                Number(feed.field1 || 0);
+
+            const mask2 =
+                Number(feed.field2 || 0);
+
+            const mask3 =
+                Number(feed.field3 || 0);
+
+
+            console.log(
+                "Received:",
+                mask1,
+                mask2,
+                mask3
+            );
+
+
+            /* ===============================
+               BIT → GPIO
+               =============================== */
+
+            controlPins.forEach(
+                (pin, index) => {
+
+                    let serverState = false;
+
+
+                    if (index < 8) {
+
+                        serverState =
+                            Boolean(
+                                mask1 &
+                                (1 << index)
+                            );
+
+                    }
+                    else if (index < 16) {
+
+                        serverState =
+                            Boolean(
+                                mask2 &
+                                (1 << (index - 8))
+                            );
+
+                    }
+                    else {
+
+                        serverState =
+                            Boolean(
+                                mask3 &
+                                (1 << (index - 16))
+                            );
+
+                    }
+
+
+                    confirmedPinState[pin] =
+                        serverState;
+
+                }
+            );
+
+
+            /* ===============================
+               SINKRONISASI UI
+               =============================== */
+
+            let allSynced = true;
+
+
+            controlPins.forEach(pin => {
+
+                if (
+                    pinState[pin] !==
+                    confirmedPinState[pin]
+                ) {
+
+                    allSynced = false;
+
+                }
+
+            });
+
+
+            controlPins.forEach(pin => {
+
+                applyStyle(
+                    pin,
+                    confirmedPinState[pin]
+                );
+
+                pinState[pin] =
+                    confirmedPinState[pin];
+
+            });
+
+
+            if (isUploading) {
+
+                if (allSynced) {
+
+                    isUploading = false;
+                    hasFailed = false;
+
+                    if (globalRetryTimer) {
+
+                        clearTimeout(
+                            globalRetryTimer
+                        );
+
+                        globalRetryTimer = null;
+
+                    }
+
+                    showNotification(
+                        'Semua GPIO berhasil disinkronkan!',
+                        'success'
+                    );
+
+                }
+
+            }
+
+
+            updateAllButtonUI();
+
+        })
+
+        .catch(error => {
+
+            console.error(
+                'Error reading ThingSpeak:',
+                error
+            );
+
+            showNotification(
+                'Gagal membaca dari ThingSpeak.',
+                'warning'
+            );
+
+        });
+
+}
+
+
+/* =========================================================
+   NAME EDIT
+   ========================================================= */
+
+function editName(pin) {
+
+    const currentName =
+        pinNames[pin];
+
+    const newName =
+        prompt(
+            `Nama baru untuk GPIO ${pin}:`,
+            currentName
+        );
+
+    if (
+        newName !== null &&
+        newName.trim() !== ''
+    ) {
+
+        pinNames[pin] =
+            newName;
+
+        document.getElementById(
+            `name${pin}`
+        ).innerText = newName;
+
+        localStorage.setItem(
+            `pinName_${pin}`,
+            newName
+        );
+
+    }
+
+}
+
+
+function loadPinNames() {
+
+    controlPins.forEach(pin => {
+
+        const savedName =
+            localStorage.getItem(
+                `pinName_${pin}`
+            );
+
+        if (savedName) {
+
+            pinNames[pin] =
+                savedName;
+
+        }
+
+    });
+
+}
+
+
+/* =========================================================
+   THEME
+   ========================================================= */
+
+function setTheme(theme) {
+
+    document.body.className =
+        theme;
+
+    localStorage.setItem(
+        'theme',
+        theme
+    );
+
+}
+
+
+function toggleTheme() {
+
+    const currentTheme =
+        document.body.className;
+
+    setTheme(
+        currentTheme === 'dark'
+            ? 'light'
+            : 'dark'
+    );
+
+}
+
+
+/* =========================================================
+   INITIALIZATION
+   ========================================================= */
+
+document.addEventListener(
+    'DOMContentLoaded',
+    function() {
+
+        const savedTheme =
+            localStorage.getItem('theme');
+
+        if (savedTheme) {
+
+            setTheme(savedTheme);
+
+        }
+
+        loadPinNames();
+
+        generatePinCards();
+
+        showNotification(
+            'Tampilan dimuat. Menyinkronkan...',
+            'success'
+        );
+
+        readFromThingSpeak();
+
+
+        /* Baca setiap 15 detik */
+        setInterval(
+            readFromThingSpeak,
+            15000
+        );
+
+
+        document
+            .getElementById('modeToggle')
+            .addEventListener(
+                'click',
+                toggleTheme
+            );
+
+    }
+);
+
+</script>
+
+</body>
+</html>
